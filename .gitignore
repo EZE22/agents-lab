@@ -1,0 +1,16 @@
+# Virtual environment
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Secrets
+.env
+
+# IDE
+.idea/
+*.iml
+
+# Project
+reviews/
