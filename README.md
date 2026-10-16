@@ -20,11 +20,10 @@ A personal learning project for building AI agents in Python, progressing toward
    `requirements.txt` includes the local `foundry-client` package as an editable
    install, so that folder must exist at the path listed there.
 
-3. Copy the example settings file and fill in your endpoint, deployment and API key:
-
-   ```bash
-   cp .env.example .env
-   ```
+3. Set up your credentials in the `foundry-client` folder. This project has no `.env`
+   of its own: credentials are read by the `foundry-client` package (installed by
+   `pip install -r requirements.txt` above), which loads the `.env` in its own
+   folder. Create and fill in that `.env` there, following the `foundry-client` README.
 
 ## Run
 
