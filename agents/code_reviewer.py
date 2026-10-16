@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 import requests
-from foundry_client.api import ANTHROPIC, build_request, parse_response
+from foundry_client.api import build_request, parse_response
 from foundry_client.config import load_profiles
 from foundry_client.masking import mask_key
 
@@ -274,14 +274,14 @@ def analyze_codebase(folder_path: str, rubric_text: str = "") -> str:
         content = f"Grading rubric:\n{rubric_text}\n\n{build_grading_extras(root)}\n\n{content}"
     messages = [{"role": "user", "content": content}]
     url, headers, body = build_request(
-        ANTHROPIC, profile.endpoint, profile.deployment, key, messages, max_tokens, system_prompt
+        profile.api, profile.endpoint, profile.deployment, key, messages, max_tokens, system_prompt
     )
 
     try:
         response = requests.post(url, headers=headers, json=body, timeout=TIMEOUT_SECONDS)
         response.raise_for_status()
         data = response.json()
-        review, usage = parse_response(ANTHROPIC, data)
+        review, usage = parse_response(profile.api, data)
     except requests.RequestException as exc:
         return f"{ERROR_PREFIX} request failed: {exc}"
     except (KeyError, ValueError) as exc:
@@ -293,7 +293,9 @@ def analyze_codebase(folder_path: str, rubric_text: str = "") -> str:
     )
     if not review.strip():
         return f"{ERROR_PREFIX} the model returned an empty review."
-    if data.get("stop_reason") == "max_tokens":
+    # Anthropic style reports "max_tokens"; OpenAI style reports finish_reason "length".
+    finish_reason = ((data.get("choices") or [{}])[0] or {}).get("finish_reason")
+    if data.get("stop_reason") == "max_tokens" or finish_reason == "length":
         print("Warning: the review hit the token limit and is incomplete.", file=sys.stderr)
         review += f"\n\n> **Warning:** this review was cut off at the {max_tokens}-token output limit and is incomplete."
     return review
