@@ -7,6 +7,7 @@ from pathlib import Path
 import requests
 from foundry_client.api import ANTHROPIC, build_request, parse_response
 from foundry_client.config import load_profiles
+from foundry_client.masking import mask_key
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ERROR_PREFIX = "Error:"
@@ -172,10 +173,14 @@ def analyze_codebase(folder_path: str) -> str:
 
     profile = load_profiles().get("default")
     if profile is None:
-        return f"{ERROR_PREFIX} no 'default' profile found. Copy .env.example to .env and fill it in."
+        return f"{ERROR_PREFIX} no 'default' profile found. Set up the .env in the foundry-client folder."
     if profile.problem:
         return f"{ERROR_PREFIX} default profile is not usable: {profile.problem}."
     key = profile.keys[0][1]
+    key_info = f"Using profile '{profile.name}', key #1 ({mask_key(key)})"
+    if len(profile.keys) > 1:
+        key_info += f" of {len(profile.keys)} keys"
+    print(key_info, file=sys.stderr)
 
     messages = [{"role": "user", "content": build_user_message(root)}]
     url, headers, body = build_request(
