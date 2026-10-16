@@ -1,6 +1,7 @@
 """Code reviewer agent: sends a codebase summary to Claude on Azure Foundry and returns a review."""
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -84,6 +85,22 @@ Rules:
    where a .venv folder never exists because Git ignores it. If the .gitignore lists .venv (or venv)
    and the README explains how to run the game, award full credit for the virtual environment part,
    and do not deduct for a missing .venv folder."""
+
+# Added to GRADING_SYSTEM_PROMPT only when the rubric has a "Scoring guide" section.
+SCORING_GUIDE_PROMPT = """
+
+The rubric has a "Scoring guide" section. These rules apply on top of the rules above, and where
+they differ (for example, the one-sentence reason in rule 1) these rules win:
+- Use the guide's parts and point values exactly. Do not invent your own split.
+- Near the top of the report, write the line: Scored with the rubric's Scoring guide
+- For every assessed row, put the row name with its score next to it (for example
+  "Classic mode: 11 out of 15"), followed by a small table with one line per part: the part
+  name, points earned out of points possible, and a reason of one sentence that names the file
+  and what you saw.
+- A row's score is the sum of its parts, and the grand total is the sum of the assessed rows.
+  Add these up carefully.
+- The Git workflow row is still shown as "Not assessed", and its points stay out of the points
+  that were assessed."""
 
 
 def is_skipped_dir(name: str) -> bool:
@@ -252,6 +269,8 @@ def analyze_codebase(folder_path: str, rubric_text: str = "") -> str:
     system_prompt, max_tokens = SYSTEM_PROMPT, MAX_TOKENS
     if rubric_text:
         system_prompt, max_tokens = GRADING_SYSTEM_PROMPT, GRADING_MAX_TOKENS
+        if re.search(r"^#+\s*scoring guide\b", rubric_text, re.IGNORECASE | re.MULTILINE):
+            system_prompt += SCORING_GUIDE_PROMPT
         content = f"Grading rubric:\n{rubric_text}\n\n{build_grading_extras(root)}\n\n{content}"
     messages = [{"role": "user", "content": content}]
     url, headers, body = build_request(
