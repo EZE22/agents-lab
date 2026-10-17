@@ -12,5 +12,8 @@ __pycache__/
 .idea/
 *.iml
 
+# OS
+.DS_Store
+
 # Project
 reviews/
