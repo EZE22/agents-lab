@@ -16,6 +16,7 @@ ERROR_PREFIX = "Error:"
 TREE_DEPTH = 3
 MAX_TOKENS = 8000
 GRADING_MAX_TOKENS = 12000  # grading writes a result per rubric row plus a missing-items list
+GRADING_TEMPERATURE = 0  # repeatable scores; review mode sends no temperature
 MAX_RUBRIC_BYTES = 50_000
 MAX_GITIGNORE_BYTES = 5_000
 TIMEOUT_SECONDS = 300
@@ -267,18 +268,23 @@ def analyze_codebase(folder_path: str, rubric_text: str = ""):
 
     content = build_user_message(root)
     system_prompt, max_tokens = SYSTEM_PROMPT, MAX_TOKENS
+    temperature = None
     if rubric_text:
         system_prompt, max_tokens = GRADING_SYSTEM_PROMPT, GRADING_MAX_TOKENS
+        temperature = GRADING_TEMPERATURE
         if re.search(r"^#+\s*scoring guide\b", rubric_text, re.IGNORECASE | re.MULTILINE):
             system_prompt += SCORING_GUIDE_PROMPT
         content = f"Grading rubric:\n{rubric_text}\n\n{build_grading_extras(root)}\n\n{content}"
     messages = [{"role": "user", "content": content}]
-    url, headers, body = build_request(
-        profile.api, profile.endpoint, profile.deployment, key, messages, max_tokens, system_prompt
-    )
+    request_args = (profile.api, profile.endpoint, profile.deployment, key, messages, max_tokens, system_prompt)
+    url, headers, body = build_request(*request_args, temperature)
 
     try:
         response = requests.post(url, headers=headers, json=body, timeout=TIMEOUT_SECONDS)
+        if response.status_code == 400 and temperature is not None and "temperature" in response.text.lower():
+            print("Warning: the deployment rejected the temperature setting; retrying without it.", file=sys.stderr)
+            url, headers, body = build_request(*request_args, None)
+            response = requests.post(url, headers=headers, json=body, timeout=TIMEOUT_SECONDS)
         response.raise_for_status()
         data = response.json()
         review, usage = parse_response(profile.api, data)
