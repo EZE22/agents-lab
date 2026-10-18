@@ -9,7 +9,11 @@ import requests
 from foundry_client.api import build_request, parse_response
 from foundry_client.config import DEFAULT_PROFILE, load_profiles
 from foundry_client.masking import mask_key
-from utils.git_facts import collect_git_facts, git_report_notes, render_fact_sheet
+from utils.cohort import (
+    SUMMARY_NAME, StudentResult, build_summary, clean_name, has_git_folder, list_students,
+    needs_attention, parse_rubric_maxima, read_grade, safe_output_path, strip_footer, unique_names,
+)
+from utils.git_facts import clean, collect_git_facts, git_report_notes, render_fact_sheet
 from utils.profile_picker import choose_profile
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -146,6 +150,15 @@ rule 3 and the last bullet of the Scoring guide rules: show the Git workflow row
 "Git workflow: Not assessed" followed by the reason from the fact sheet, with no score and no table.
 This is not a zero. Leave its points out of the total, and give the grand total out of the points
 that were assessed."""
+
+# Added in cohort mode only, so the summary can read each total from a line the program can check.
+COHORT_FOOTER_PROMPT = """
+
+Finish your report with one machine-readable line: an HTML comment on a single line, in exactly this form:
+<!-- grade-json: {"total": 92.5, "out_of": 100, "rows": [{"name": "Classic mode", "score": 11, "max": 15}]} -->
+- Give one entry per row of the rubric's first table, in the same order, with the row's full points as max.
+- score is the row's score as a number. For a row shown as Not assessed, use null.
+- total is the sum of the scores, and out_of is the sum of the max of the rows that were assessed."""
 
 
 def is_skipped_dir(name: str) -> bool:
@@ -342,10 +355,11 @@ def using_line(profile, key_index):
     return line
 
 
-def analyze_codebase(folder_path: str, rubric_text: str = "", *, profile, key_index: int = 0):
+def analyze_codebase(folder_path: str, rubric_text: str = "", *, profile, key_index: int = 0, cohort_footer: bool = False):
     """Review the codebase in folder_path (or grade it if rubric_text is given).
 
     profile is the chosen Profile and key_index picks which of its keys to use.
+    cohort_footer asks a grading report to end with the grade-json line (cohort mode only).
     Returns (report, profile). On error, report starts with 'Error:' and profile is None.
     """
     root = Path(folder_path).expanduser()
@@ -373,6 +387,8 @@ def analyze_codebase(folder_path: str, rubric_text: str = "", *, profile, key_in
                 git_facts = collect_git_facts(root)
                 system_prompt += GIT_SCORED_PROMPT if git_facts.assessed else GIT_NOT_ASSESSED_PROMPT
                 extras += f"\n\n{render_fact_sheet(git_facts)}"
+        if cohort_footer:
+            system_prompt += COHORT_FOOTER_PROMPT
         content = f"Grading rubric:\n{rubric_text}\n\n{extras}\n\n{content}"
     messages = [{"role": "user", "content": content}]
     request_args = (profile.api, profile.endpoint, profile.deployment, key, messages, max_tokens, system_prompt)
@@ -411,6 +427,116 @@ def analyze_codebase(folder_path: str, rubric_text: str = "", *, profile, key_in
     return review, profile
 
 
+def model_header(profile) -> str:
+    """Return the first line of every saved report."""
+    return f"Model: profile={profile.name}, api={profile.api}, deployment={profile.deployment}"
+
+
+def grade_student(folder: Path, shown: str, reviews: Path, cohort_name: str, rubric_text: str, maxima, *, profile, key_index):
+    """Grade one student folder and save its report. Returns a StudentResult; a bad student never raises."""
+    if not has_git_folder(folder):
+        return StudentResult(shown, "skipped", "no .git folder")
+    try:
+        report, used = analyze_codebase(str(folder), rubric_text, profile=profile, key_index=key_index, cohort_footer=True)
+    except Exception as exc:  # one bad student must not stop the run
+        return StudentResult(shown, "skipped", f"unexpected {type(exc).__name__}")
+    if report.startswith(ERROR_PREFIX):
+        return StudentResult(shown, "skipped", clean(report, 200))
+    filename = f"{shown}-grade.md"
+    output = safe_output_path(reviews, cohort_name, filename)
+    if output is None:
+        return StudentResult(shown, "skipped", "the report path was not safe to write")
+    grade = read_grade(report, maxima)  # read the grade line first, then save the report without it
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(f"{model_header(used)}\n\n{strip_footer(report)}", encoding="utf-8")
+    except OSError:
+        return StudentResult(shown, "skipped", "the report could not be saved")
+    return StudentResult(shown, "graded", grade=grade, file=filename)
+
+
+def run_cohort(cohort: str, rubric_text: str, *, profile, key_index: int) -> int:
+    """Grade every student folder in cohort, one at a time, and write reviews/<cohort>/summary.md.
+
+    Everything is printed to stderr; stdout stays empty. Returns 1 if any student failed.
+    """
+    root = Path(cohort).expanduser()
+    if not root.is_dir():
+        print(f"{ERROR_PREFIX} cohort path is not a folder: {cohort}", file=sys.stderr)
+        return 1
+    root = root.resolve()
+    try:
+        students, ignored = list_students(root)
+    except OSError as exc:
+        print(f"{ERROR_PREFIX} could not list the cohort folder: {exc!r}", file=sys.stderr)
+        return 1
+    print(f"{len(students)} students found", file=sys.stderr)
+    if ignored:
+        print(f"{ignored} entries ignored (not plain folders)", file=sys.stderr)
+    if not students:
+        print(f"{ERROR_PREFIX} no student folders in the cohort folder.", file=sys.stderr)
+        return 1
+
+    reviews = PROJECT_ROOT / "reviews"
+    cohort_name = clean_name(root.name, fallback="cohort")
+    names = unique_names(students)
+    maxima = parse_rubric_maxima(rubric_text)
+    results = []
+    for number, student in enumerate(students, 1):
+        print(f"[{number}/{len(students)}] Grading {names[student]}", file=sys.stderr)
+        try:
+            results.append(grade_student(
+                root / student, names[student], reviews, cohort_name, rubric_text, maxima,
+                profile=profile, key_index=key_index,
+            ))
+        except KeyboardInterrupt:
+            print("Interrupted: writing the summary for what was done.", file=sys.stderr)
+            break
+    results += [StudentResult(names[s], "not run", "the run was interrupted") for s in students[len(results):]]
+
+    attention = [r for r in results if needs_attention(r)]
+    if attention:
+        print("Students needing attention:", file=sys.stderr)
+        for result in attention:
+            why = result.reason if result.status != "graded" else f"total not read ({result.grade.problem})"
+            print(f"  {result.name}: {clean(why, 200)}", file=sys.stderr)
+
+    summary = safe_output_path(reviews, cohort_name, SUMMARY_NAME)
+    if summary is None:
+        print(f"{ERROR_PREFIX} the summary path is not safe to write.", file=sys.stderr)
+        return 1
+    try:
+        summary.parent.mkdir(parents=True, exist_ok=True)
+        summary.write_text(build_summary(cohort_name, results), encoding="utf-8")
+    except OSError as exc:
+        print(f"{ERROR_PREFIX} could not save the summary: {exc!r}", file=sys.stderr)
+        return 1
+    print(f"Saved summary to {summary}", file=sys.stderr)
+    return 1 if attention else 0
+
+
+def cohort_problem(args) -> str:
+    """Return a message if --cohort is used wrongly, else ''."""
+    if not args.rubric:
+        return f"{ERROR_PREFIX} --cohort needs --rubric."
+    if args.folder or args.output:
+        return f"{ERROR_PREFIX} --cohort cannot be combined with a folder or -o."
+    if not Path(args.cohort).expanduser().is_dir():
+        return f"{ERROR_PREFIX} cohort path is not a folder: {args.cohort}"
+    return ""
+
+
+def to_stderr(*args, **kwargs):
+    """print() that writes to stderr, so the profile picker keeps stdout empty in cohort mode."""
+    print(*args, file=sys.stderr, **kwargs)
+
+
+def ask_on_stderr(prompt=""):
+    """input() whose prompt goes to stderr."""
+    print(prompt, end="", file=sys.stderr, flush=True)
+    return input()
+
+
 def parse_args() -> argparse.Namespace:
     """Read command-line arguments."""
     parser = argparse.ArgumentParser(description="Review a codebase with Claude on Azure Foundry.")
@@ -418,12 +544,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("-o", "--output", help="where to save the report (default: reviews/<folder>-review.md)")
     parser.add_argument("--rubric", help="grade the project against this rubric file (saves reviews/<folder>-grade.md)")
     parser.add_argument("--profile", help="profile name to use (skips the menu)")
+    parser.add_argument("--cohort", help="grade every student folder inside this folder (needs --rubric; "
+                        "saves reviews/<cohort>/<student>-grade.md and summary.md)")
     return parser.parse_args()
 
 
 def main() -> int:
     """Run the CLI. Returns the process exit code."""
     args = parse_args()
+    if args.cohort:
+        problem = cohort_problem(args)
+        if problem:
+            print(problem, file=sys.stderr)
+            return 1
     rubric_text = ""
     if args.rubric:  # check the rubric first, before prompting for anything
         rubric_text = read_rubric(args.rubric)
@@ -434,10 +567,13 @@ def main() -> int:
             print(f"{ERROR_PREFIX} rubric file is empty: {args.rubric}", file=sys.stderr)
             return 1
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
-    profile, key_index, error = select_profile(load_profiles(), args.profile, interactive, color=interactive)
+    picker_io = {"input_fn": ask_on_stderr, "print_fn": to_stderr} if args.cohort else {}
+    profile, key_index, error = select_profile(load_profiles(), args.profile, interactive, color=interactive, **picker_io)
     if error:
         print(error, file=sys.stderr)
         return 1
+    if args.cohort:
+        return run_cohort(args.cohort, rubric_text, profile=profile, key_index=key_index)
     folder = args.folder
     if not folder:
         answer = input(f"Folder to review [{PROJECT_ROOT}]: ").strip()
@@ -448,8 +584,7 @@ def main() -> int:
         print(report, file=sys.stderr)
         return 1
 
-    header = f"Model: profile={profile.name}, api={profile.api}, deployment={profile.deployment}"
-    report = f"{header}\n\n{report}"
+    report = f"{model_header(profile)}\n\n{report}"
 
     if args.output:
         output = Path(args.output)
