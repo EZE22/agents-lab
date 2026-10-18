@@ -7,8 +7,9 @@ from pathlib import Path
 
 import requests
 from foundry_client.api import build_request, parse_response
-from foundry_client.config import load_profiles
+from foundry_client.config import DEFAULT_PROFILE, load_profiles
 from foundry_client.masking import mask_key
+from utils.profile_picker import choose_profile
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ERROR_PREFIX = "Error:"
@@ -243,9 +244,49 @@ def build_grading_extras(root: Path) -> str:
     return "\n\n".join(lines)
 
 
-def analyze_codebase(folder_path: str, rubric_text: str = ""):
+def select_profile(profiles, name=None, interactive=False, input_fn=input, print_fn=print, color=False):
+    """Return (profile, key_index, error). error is "" on success, else a message for stderr.
+
+    An explicit name skips the menu. Without one, a terminal gets the picker and
+    anything else gets the 'default' profile, as before.
+    """
+    if name is not None:
+        profile = profiles.get(name)
+        if profile is None:
+            available = ", ".join(profiles) or "none"
+            return None, 0, f"{ERROR_PREFIX} no profile named '{name}'. Available profiles: {available}."
+        if profile.problem:
+            return None, 0, f"{ERROR_PREFIX} profile '{name}' is not usable: {profile.problem}."
+        return profile, 0, ""
+
+    if interactive:
+        if all(p.problem for p in profiles.values()):
+            return None, 0, f"{ERROR_PREFIX} no usable profiles found. Set up the .env in the foundry-client folder."
+        choice = choose_profile(profiles, input_fn=input_fn, print_fn=print_fn, color=color)
+        if choice is None:
+            return None, 0, "Cancelled: no profile was chosen."
+        return (*choice, "")
+
+    profile = profiles.get(DEFAULT_PROFILE)
+    if profile is None:
+        return None, 0, f"{ERROR_PREFIX} no 'default' profile found. Set up the .env in the foundry-client folder."
+    if profile.problem:
+        return None, 0, f"{ERROR_PREFIX} default profile is not usable: {profile.problem}."
+    return profile, 0, ""
+
+
+def using_line(profile, key_index):
+    """Return the stderr line naming the profile and the chosen key (masked)."""
+    line = f"Using profile '{profile.name}', key #{key_index + 1} ({mask_key(profile.keys[key_index][1])})"
+    if len(profile.keys) > 1:
+        line += f" of {len(profile.keys)} keys"
+    return line
+
+
+def analyze_codebase(folder_path: str, rubric_text: str = "", *, profile, key_index: int = 0):
     """Review the codebase in folder_path (or grade it if rubric_text is given).
 
+    profile is the chosen Profile and key_index picks which of its keys to use.
     Returns (report, profile). On error, report starts with 'Error:' and profile is None.
     """
     root = Path(folder_path).expanduser()
@@ -255,16 +296,8 @@ def analyze_codebase(folder_path: str, rubric_text: str = ""):
         return f"{ERROR_PREFIX} path is not a directory: {folder_path}", None
     root = root.resolve()
 
-    profile = load_profiles().get("default")
-    if profile is None:
-        return f"{ERROR_PREFIX} no 'default' profile found. Set up the .env in the foundry-client folder.", None
-    if profile.problem:
-        return f"{ERROR_PREFIX} default profile is not usable: {profile.problem}.", None
-    key = profile.keys[0][1]
-    key_info = f"Using profile '{profile.name}', key #1 ({mask_key(key)})"
-    if len(profile.keys) > 1:
-        key_info += f" of {len(profile.keys)} keys"
-    print(key_info, file=sys.stderr)
+    key = profile.keys[key_index][1]
+    print(using_line(profile, key_index), file=sys.stderr)
 
     content = build_user_message(root)
     system_prompt, max_tokens = SYSTEM_PROMPT, MAX_TOKENS
@@ -313,6 +346,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("folder", nargs="?", help="folder to review (prompted if omitted)")
     parser.add_argument("-o", "--output", help="where to save the report (default: reviews/<folder>-review.md)")
     parser.add_argument("--rubric", help="grade the project against this rubric file (saves reviews/<folder>-grade.md)")
+    parser.add_argument("--profile", help="profile name to use (skips the menu)")
     return parser.parse_args()
 
 
@@ -328,12 +362,17 @@ def main() -> int:
         if not rubric_text.strip():
             print(f"{ERROR_PREFIX} rubric file is empty: {args.rubric}", file=sys.stderr)
             return 1
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    profile, key_index, error = select_profile(load_profiles(), args.profile, interactive, color=interactive)
+    if error:
+        print(error, file=sys.stderr)
+        return 1
     folder = args.folder
     if not folder:
         answer = input(f"Folder to review [{PROJECT_ROOT}]: ").strip()
         folder = answer or str(PROJECT_ROOT)
 
-    report, profile = analyze_codebase(folder, rubric_text)
+    report, profile = analyze_codebase(folder, rubric_text, profile=profile, key_index=key_index)
     if report.startswith(ERROR_PREFIX):
         print(report, file=sys.stderr)
         return 1

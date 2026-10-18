@@ -27,4 +27,28 @@ A personal learning project for building AI agents in Python, progressing toward
 
 ## Run
 
-_To be filled in later._
+Run the grader from the repo root as a module. Don't use `python agents/code_reviewer.py`, because
+that can't import the `utils` package.
+
+```bash
+python -m agents.code_reviewer [folder] [--rubric RUBRIC] [-o OUTPUT] [--profile NAME]
+```
+
+**Pick a profile from a menu** (no `--profile`, in a terminal):
+
+```bash
+python -m agents.code_reviewer path/to/project --rubric rubrics/number-guessing-game.md
+```
+
+The menu lists each profile with its API style, deployment and masked key. Press Enter for the
+default, type a number to choose, or `q` to cancel (exit code 1). A profile with several keys opens
+a second menu to choose the key. Profiles with a problem are greyed out and can't be chosen.
+
+**Skip the menu** with `--profile NAME` (it uses that profile's first key):
+
+```bash
+python -m agents.code_reviewer path/to/project --rubric rubrics/number-guessing-game.md --profile default
+```
+
+With no `--profile` and no terminal (for example in a script or when piped), it uses the profile
+named `default`.
