@@ -242,23 +242,23 @@ def build_grading_extras(root: Path) -> str:
     return "\n\n".join(lines)
 
 
-def analyze_codebase(folder_path: str, rubric_text: str = "") -> str:
+def analyze_codebase(folder_path: str, rubric_text: str = ""):
     """Review the codebase in folder_path (or grade it if rubric_text is given).
 
-    Returns the report, or a string starting with 'Error:'.
+    Returns (report, profile). On error, report starts with 'Error:' and profile is None.
     """
     root = Path(folder_path).expanduser()
     if not root.exists():
-        return f"{ERROR_PREFIX} path does not exist: {folder_path}"
+        return f"{ERROR_PREFIX} path does not exist: {folder_path}", None
     if not root.is_dir():
-        return f"{ERROR_PREFIX} path is not a directory: {folder_path}"
+        return f"{ERROR_PREFIX} path is not a directory: {folder_path}", None
     root = root.resolve()
 
     profile = load_profiles().get("default")
     if profile is None:
-        return f"{ERROR_PREFIX} no 'default' profile found. Set up the .env in the foundry-client folder."
+        return f"{ERROR_PREFIX} no 'default' profile found. Set up the .env in the foundry-client folder.", None
     if profile.problem:
-        return f"{ERROR_PREFIX} default profile is not usable: {profile.problem}."
+        return f"{ERROR_PREFIX} default profile is not usable: {profile.problem}.", None
     key = profile.keys[0][1]
     key_info = f"Using profile '{profile.name}', key #1 ({mask_key(key)})"
     if len(profile.keys) > 1:
@@ -283,22 +283,22 @@ def analyze_codebase(folder_path: str, rubric_text: str = "") -> str:
         data = response.json()
         review, usage = parse_response(profile.api, data)
     except requests.RequestException as exc:
-        return f"{ERROR_PREFIX} request failed: {exc}"
+        return f"{ERROR_PREFIX} request failed: {exc}", None
     except (KeyError, ValueError) as exc:
-        return f"{ERROR_PREFIX} unexpected response from the API: {exc!r}"
+        return f"{ERROR_PREFIX} unexpected response from the API: {exc!r}", None
 
     print(
         f"Tokens: {usage['input_tokens']} in, {usage['output_tokens']} out",
         file=sys.stderr,
     )
     if not review.strip():
-        return f"{ERROR_PREFIX} the model returned an empty review."
+        return f"{ERROR_PREFIX} the model returned an empty review.", None
     # Anthropic style reports "max_tokens"; OpenAI style reports finish_reason "length".
     finish_reason = ((data.get("choices") or [{}])[0] or {}).get("finish_reason")
     if data.get("stop_reason") == "max_tokens" or finish_reason == "length":
         print("Warning: the review hit the token limit and is incomplete.", file=sys.stderr)
         review += f"\n\n> **Warning:** this review was cut off at the {max_tokens}-token output limit and is incomplete."
-    return review
+    return review, profile
 
 
 def parse_args() -> argparse.Namespace:
@@ -327,10 +327,13 @@ def main() -> int:
         answer = input(f"Folder to review [{PROJECT_ROOT}]: ").strip()
         folder = answer or str(PROJECT_ROOT)
 
-    report = analyze_codebase(folder, rubric_text)
+    report, profile = analyze_codebase(folder, rubric_text)
     if report.startswith(ERROR_PREFIX):
         print(report, file=sys.stderr)
         return 1
+
+    header = f"Model: profile={profile.name}, api={profile.api}, deployment={profile.deployment}"
+    report = f"{header}\n\n{report}"
 
     if args.output:
         output = Path(args.output)
