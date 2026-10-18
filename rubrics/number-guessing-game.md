@@ -62,4 +62,6 @@ Each row's points are split across its parts. A part that fully works earns all 
 | Test plan (15) | Failures and fixes described where a test failed | 2 |
 | Environment and README (5) | .venv listed in .gitignore | 3 |
 | Environment and README (5) | README explains how to run the game | 2 |
-| Git workflow (15) | Not assessed by the agent | 15 |
+| Git workflow (15) | Three branches merged by pull request | 5 |
+| Git workflow (15) | At least 6 commits with descriptive messages | 5 |
+| Git workflow (15) | No feature work committed directly to main | 5 |
