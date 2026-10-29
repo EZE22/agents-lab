@@ -10,7 +10,7 @@ import json
 import math
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from utils.git_facts import clean
@@ -41,6 +41,7 @@ class Grade:
     total: float = None  # None when the total could not be read
     out_of: float = None
     lost: list = None  # "Row name (score/max)" strings; None when the rows could not be read
+    unscored: list = field(default_factory=list)  # names of rows left without a score (not assessed, or needs a check)
     problem: str = ""  # why the total could not be read
 
 
@@ -169,7 +170,8 @@ def grade_from_footer(text: str, maxima):
         return None, "the row scores do not add up to the total", False
     if abs(sum(top for _, _, top in assessed) - out_of) > TOLERANCE or total > out_of:
         return None, "the total's maximum does not match the assessed rows", False
-    return Grade(total=total, out_of=out_of, lost=lost_rows(assessed)), "", False
+    unscored = [name for name, score, _ in rows if score is None]
+    return Grade(total=total, out_of=out_of, lost=lost_rows(assessed), unscored=unscored), "", False
 
 
 def grade_from_text(report: str, maxima):
@@ -251,7 +253,11 @@ def build_summary(cohort_name: str, results: list) -> str:
                 total, lost = f"total not read ({cell(grade.problem)})", "not read"
             else:
                 total = f"{fmt(grade.total)} out of {fmt(grade.out_of)}"
-                lost = "not read" if grade.lost is None else ("; ".join(cell(x) for x in grade.lost) or "none")
+                if grade.lost is None:
+                    lost = "not read"
+                else:
+                    parts = [cell(x) for x in grade.lost] + [f"needs instructor check: {cell(n)}" for n in grade.unscored]
+                    lost = "; ".join(parts) or "none"
         lines.append(f"| {student} | {total} | {lost} |")
     skipped = [r for r in results if r.status != "graded"]
     lines += ["", "## Skipped students", ""]
