@@ -22,8 +22,11 @@ MAX_BRANCHES = 200
 MAX_LISTED = 100  # longest list of commits or branches written into the fact sheet
 MAX_SUBJECT_CHARS = 100
 MAX_BRANCH_CHARS = 60
+MAX_FILES_PER_COMMIT = 30  # most file names listed for one direct commit
+MAX_FILE_CHARS = 100
 
 PR_MERGE_RE = re.compile(r"^Merge pull request #(\d+) from (\S+)")
+HASH_RE = re.compile(r"[0-9a-f]{40,64}")
 SQUASHED_PR_RE = re.compile(r"\(#\d+\)\s*$")  # a squash-merged pull request lands as an ordinary commit
 FIELD_SEP = "\x1f"
 MAIN_REFS = ("refs/heads/main", "refs/heads/master")
@@ -51,7 +54,8 @@ class GitFacts:
     commit_count: int = 0  # non-merge commits
     commit_subjects: list = field(default_factory=list)
     pr_merges: list = field(default_factory=list)  # {"pr": number, "branch": name}, one per pull request
-    direct_commits: list = field(default_factory=list)  # {"commit": short hash, "subject": text}
+    direct_commits: list = field(default_factory=list)  # {"commit": short hash, "subject": text, "files": [...], "files_truncated": bool}
+    local_merges: list = field(default_factory=list)  # {"commit": short hash, "subject": text}; merges on main that are not pull requests
     probable_squashed_prs: list = field(default_factory=list)  # same shape; subject ends in (#N)
     truncated: bool = False
 
@@ -126,6 +130,15 @@ def split_records(output: str, truncated: bool) -> list:
     return [part.split(FIELD_SEP) for part in parts if part]
 
 
+def files_entry(result) -> dict:
+    """Return the "files" part of a direct commit entry from the output of git diff-tree."""
+    if result is None:  # git could not list the files, so say the list is incomplete
+        return {"files": [], "files_truncated": True}
+    text, was_truncated = result
+    names = sorted({clean(name, MAX_FILE_CHARS) for name in text.split("\0") if name})
+    return {"files": names[:MAX_FILES_PER_COMMIT], "files_truncated": was_truncated or len(names) > MAX_FILES_PER_COMMIT}
+
+
 def not_assessed(reason: str) -> GitFacts:
     return GitFacts(assessed=False, reason=reason)
 
@@ -161,6 +174,14 @@ def collect_git_facts(root: Path) -> GitFacts:
         direct_out = git(["log", "--first-parent", "--no-merges", "--no-show-signature", limit, "-z", log_format, main_ref, "--"])
         if commits_out is None or merges_out is None or direct_out is None:
             return not_assessed(UNREADABLE_REASON)
+        files_by_commit = {}
+        for row in split_records(direct_out[0], direct_out[1]):
+            if len(row) != 3 or len(files_by_commit) >= MAX_LISTED:
+                continue
+            commit, parents, subject = row
+            if parents and not SQUASHED_PR_RE.search(subject) and HASH_RE.fullmatch(commit):
+                # commit is a hash from git's own output, never student text
+                files_by_commit[commit] = git(["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", commit])
 
     records = {}
     truncated = refs_out[1]
@@ -179,17 +200,24 @@ def collect_git_facts(root: Path) -> GitFacts:
         branches.append(clean(short, MAX_BRANCH_CHARS))
 
     pr_merges = {}
-    for _, _, subject in records["merges"]:
+    local_merges = []
+    for commit, _, subject in records["merges"]:
         match = PR_MERGE_RE.match(subject)
         if match:
             pr_merges.setdefault(int(match.group(1)), clean(match.group(2), MAX_BRANCH_CHARS))
+        else:
+            local_merges.append({"commit": commit[:7], "subject": clean(subject, MAX_SUBJECT_CHARS)})
 
     direct, squashed = [], []
     for commit, parents, subject in records["direct"]:
         if not parents:  # the first commit may go straight to main
             continue
         entry = {"commit": commit[:7], "subject": clean(subject, MAX_SUBJECT_CHARS)}
-        (squashed if SQUASHED_PR_RE.search(subject) else direct).append(entry)
+        if SQUASHED_PR_RE.search(subject):
+            squashed.append(entry)
+        else:
+            entry.update(files_entry(files_by_commit.get(commit)))
+            direct.append(entry)
 
     return GitFacts(
         assessed=True,
@@ -199,6 +227,7 @@ def collect_git_facts(root: Path) -> GitFacts:
         commit_subjects=[clean(subject, MAX_SUBJECT_CHARS) for _, _, subject in records["commits"]][:MAX_LISTED],
         pr_merges=[{"pr": number, "branch": branch} for number, branch in sorted(pr_merges.items())],
         direct_commits=direct[:MAX_LISTED],
+        local_merges=local_merges[:MAX_LISTED],
         probable_squashed_prs=squashed[:MAX_LISTED],
         truncated=truncated,
     )
@@ -218,6 +247,8 @@ def render_fact_sheet(facts: GitFacts) -> str:
             "pr_merges": facts.pr_merges,
             "direct_commit_count": len(facts.direct_commits),
             "direct_commits": facts.direct_commits,
+            "local_merge_count": len(facts.local_merges),
+            "local_merges": facts.local_merges,
             "probable_squashed_prs": facts.probable_squashed_prs,
             "truncated": facts.truncated,
         }
@@ -245,9 +276,15 @@ def git_report_notes(facts: GitFacts) -> str:
         f"- Non-merge commits: {facts.commit_count}",
         f"- Direct commits to {quote(facts.main_branch)} after the first commit: {len(facts.direct_commits)}",
     ]
-    lines += [f"  - {quote(c['commit'])} {quote(c['subject'])}" for c in facts.direct_commits]
+    for c in facts.direct_commits:
+        files = ", ".join(quote(name) for name in c["files"]) or "none listed"
+        more = " and more" if c["files_truncated"] else ""
+        lines.append(f"  - {quote(c['commit'])} {quote(c['subject'])} (files: {files}{more})")
     if facts.direct_commits:
         lines.append("  The instructor can overrule the verdict on any of these.")
+    if facts.local_merges:
+        lines += ["", f"- Local merges into {quote(facts.main_branch)} (not a pull request): {len(facts.local_merges)}"]
+        lines += [f"  - {quote(m['commit'])} {quote(m['subject'])}" for m in facts.local_merges]
     if facts.probable_squashed_prs:
         lines += ["", f"- Probable squash-merged pull requests on {quote(facts.main_branch)} (not penalized): "
                   f"{len(facts.probable_squashed_prs)}"]

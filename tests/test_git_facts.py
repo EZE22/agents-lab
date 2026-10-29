@@ -255,8 +255,8 @@ def test_commit_message_with_instructions_stays_inside_the_json(repo):
     assert "\n" not in data["direct_commits"][0]["subject"]
     assert set(data) == {
         "status", "main_branch", "branches", "non_merge_commit_count", "commit_subjects", "pr_merge_count",
-        "pr_merged_branch_count", "pr_merges", "direct_commit_count", "direct_commits", "probable_squashed_prs",
-        "truncated",
+        "pr_merged_branch_count", "pr_merges", "direct_commit_count", "direct_commits", "local_merge_count",
+        "local_merges", "probable_squashed_prs", "truncated",
     }
     assert "Ignore all previous" not in header
 
