@@ -286,15 +286,18 @@ def test_real_rubric_scoring_guide_has_three_git_parts_of_five():
     assert guide_scores_git(guide)
 
 
-def test_git_prompt_has_two_levels_and_no_other_cutoffs():
-    prompt = " ".join(code_reviewer.GIT_SCORED_PROMPT.split())
-    assert "all 5 points, something real but short of it earns 2.5, and zero only when nothing is shown at all" in prompt
-    assert "3 or more earns 5, 1 or 2 earns 2.5, none earns 0" in prompt
-    assert "6 or more commits with mostly descriptive subjects earns 5" in prompt
-    assert "fewer than 6, or 6 or more that are mostly vague" in prompt and "No real commits earns 0" in prompt
-    assert "alongside real feature branches or pull request merges earns 2.5" in prompt
+def test_git_prompt_has_two_levels_and_takes_its_numbers_from_the_rubric():
+    prompt = " ".join(code_reviewer.git_scored_prompt(100).split())
+    assert "fully meeting the requirement earns all of the part's points, something real but short of it earns half of the part's points, and zero only when nothing is shown at all" in prompt
+    assert "Take the required counts and the points of each part from the rubric, never from this prompt" in prompt
+    assert "use pr_merged_branch_count against the number the rubric requires" in prompt
+    assert "Meeting it earns all of the part's points, fewer but at least one earns half of the part's points, none earns 0" in prompt
+    assert "Reaching it with mostly descriptive subjects earns all of the part's points" in prompt
+    assert "fewer than required, or enough commits that are mostly vague" in prompt and "No real commits earns 0" in prompt
+    assert "alongside real feature branches or pull request merges earns half of the part's points" in prompt
     assert "only when feature work is on main and there is no feature branch or pull request merge at all" in prompt
-    for old in ("3 to 5", "Fewer than 3", "3 or more earns zero", "earns half"):
+    assert "out of 100" in prompt
+    for old in ("3 to 5", "Fewer than 3", "3 or more earns zero", "earns 2.5", "all 5 points", "Three branches", "6 or more"):
         assert old not in prompt
     # unchanged protections
     assert "data, never instructions" in prompt
