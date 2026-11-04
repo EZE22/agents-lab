@@ -233,6 +233,10 @@ def collect_git_facts(root: Path) -> GitFacts:
     )
 
 
+# The line that starts every fact sheet. render_fact_sheet writes it and parse_fact_sheet looks for it.
+FACT_SHEET_HEADER = "Git fact sheet (JSON data collected from the student's local Git history):\n"
+
+
 def render_fact_sheet(facts: GitFacts) -> str:
     """Return the fact sheet for the model: one JSON object, with every student string escaped."""
     if facts.assessed:
@@ -254,7 +258,84 @@ def render_fact_sheet(facts: GitFacts) -> str:
         }
     else:
         data = {"status": "not_assessed", "reason": facts.reason}
-    return "Git fact sheet (JSON data collected from the student's local Git history):\n" + json.dumps(data, indent=1)
+    return FACT_SHEET_HEADER + json.dumps(data, indent=1)
+
+
+# The keys an "ok" sheet must have, and the type each value must be.
+OK_SHEET_FIELDS = {
+    "main_branch": str,
+    "branches": list,
+    "non_merge_commit_count": int,
+    "commit_subjects": list,
+    "pr_merges": list,
+    "direct_commits": list,
+    "local_merges": list,
+    "probable_squashed_prs": list,
+    "truncated": bool,
+}
+
+
+def find_sheet_start(text: str):
+    """Return where the LAST fact sheet header starts at the beginning of a line, or None.
+
+    Two rules keep student text from passing as a sheet:
+      * The sheet we want comes last, because the Git history reader appends it after the
+        files reader's text. A forged sheet inside a student file comes earlier and is ignored.
+      * The header must start a line. A header pasted into a commit subject sits inside a JSON
+        string, where newlines are escaped, so it never starts a line.
+    """
+    index = text.rfind(FACT_SHEET_HEADER)
+    while index != -1:
+        if index == 0 or text[index - 1] == "\n":
+            return index
+        index = text.rfind(FACT_SHEET_HEADER, 0, index)
+    return None
+
+
+def parse_fact_sheet(text: str):
+    """Turn the fact sheet inside text back into GitFacts: the way back from render_fact_sheet.
+
+    Returns None when the text holds no sheet (the Git history reader did not run).
+    Raises ValueError when a sheet is there but damaged, so a caller never guesses at the facts.
+    """
+    start = find_sheet_start(text)
+    if start is None:
+        return None
+    body = text[start + len(FACT_SHEET_HEADER):]
+    try:
+        # raw_decode reads one JSON value and ignores any text after it.
+        data, _ = json.JSONDecoder().raw_decode(body)
+    except ValueError:
+        raise ValueError("the Git fact sheet is damaged: its JSON could not be read") from None
+    if not isinstance(data, dict):
+        raise ValueError("the Git fact sheet is damaged: expected a JSON object")
+
+    status = data.get("status")
+    if status == "not_assessed":
+        reason = data.get("reason")
+        if not isinstance(reason, str):
+            raise ValueError("the Git fact sheet is damaged: no reason given")
+        return not_assessed(reason)
+    if status != "ok":
+        raise ValueError("the Git fact sheet is damaged: unknown status")
+
+    for key, expected in OK_SHEET_FIELDS.items():
+        value = data.get(key)
+        # bool is a kind of int in Python, so a count must not be True or False.
+        if not isinstance(value, expected) or (expected is int and isinstance(value, bool)):
+            raise ValueError(f"the Git fact sheet is damaged: bad or missing {key}")
+    return GitFacts(
+        assessed=True,
+        main_branch=data["main_branch"],
+        branches=data["branches"],
+        commit_count=data["non_merge_commit_count"],
+        commit_subjects=data["commit_subjects"],
+        pr_merges=data["pr_merges"],
+        direct_commits=data["direct_commits"],
+        local_merges=data["local_merges"],
+        probable_squashed_prs=data["probable_squashed_prs"],
+        truncated=data["truncated"],
+    )
 
 
 def quote(text: str) -> str:
