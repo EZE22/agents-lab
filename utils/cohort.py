@@ -231,9 +231,25 @@ def cell(text) -> str:
     return clean(str(text), CELL_LIMIT).replace("|", "/")
 
 
+# Remark outcomes that an instructor has to deal with by hand.
+REMARK_PROBLEMS = ("not written", "needs instructor check")
+
+
 def needs_attention(result: StudentResult) -> bool:
-    """True if the student was skipped, not run, or graded but with an unreadable total."""
-    return result.status != "graded" or result.grade.total is None
+    """True if the student was skipped, not run, graded with an unreadable total, or has a remark problem."""
+    return result.status != "graded" or result.grade.total is None or result.remark in REMARK_PROBLEMS
+
+
+def attention_reason(result: StudentResult) -> str:
+    """Return why a student needs attention, for the list printed at the end of a cohort run."""
+    if result.status != "graded":
+        return result.reason
+    reasons = []
+    if result.grade.total is None:
+        reasons.append(f"total not read ({result.grade.problem})")
+    if result.remark in REMARK_PROBLEMS:
+        reasons.append(f"remark {result.remark}" + (f": {result.remark_reason}" if result.remark_reason else ""))
+    return "; ".join(reasons)
 
 
 def remark_cell(result: StudentResult) -> str:
