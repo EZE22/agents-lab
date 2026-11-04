@@ -1,9 +1,10 @@
 """The whole grading pipeline end to end (MY-17, proven in MY-54 step 4).
 
-Three agents run in order through the orchestrator:
+Four agents run in order through the orchestrator:
   1. files reader       (no model)  reads the code
   2. Git history reader (no model)  adds the Git fact sheet
   3. pipeline grader    (one model call)  grades everything against the rubric
+  4. report writer      (one model call)  turns the report into a short student remark
 
 How to read this file:
   * Each function whose name starts with test_ is one test. pytest finds and runs them.
@@ -26,6 +27,7 @@ from agents.code_agents import PipelineGraderAgent
 from agents.files_reader import FilesReaderAgent
 from agents.git_history_reader import GitHistoryReaderAgent
 from agents.orchestrator import Step, run_pipeline
+from agents.remark_writer import RemarkWriterAgent
 
 RUBRIC = (Path(__file__).resolve().parent.parent / "rubrics" / "number-guessing-game.md").read_text(encoding="utf-8")
 
@@ -219,3 +221,85 @@ def test_a_report_cut_off_at_the_token_limit_stops_the_pipeline_for_an_instructo
     assert pipeline.stopped_at == 3
     # The partial report is kept so the instructor can look at it.
     assert "Half a report." in pipeline.results[-1].text
+
+
+# --- the fourth agent: the remark writer ---
+
+# A remark that follows every rule: plain text, 100 to 150 words, no score, no link, no name.
+REMARK = (
+    "You built a working number guessing game with a clear secret number, helpful hints, and a loop "
+    "that keeps asking until the guess is right. Your handling of letters and blank input worked well, "
+    "and your pull requests kept the Git history organised across three separate features. Points were "
+    "lost mainly in two places. The difficulty menu was only partly present, so the full marks for that "
+    "part were not earned, and a few commit messages were too vague to show what changed. The project "
+    "also had no virtual environment folder ignored by Git, which cost a small number of points. Overall "
+    "this is a solid piece of work with a good structure, and the strongest parts were the input checks "
+    "and the pull request habit."
+)
+
+
+class FakeModels:
+    """Two pretend answers: one for the grader, one for the remark writer. calls records every request."""
+
+    def __init__(self):
+        self.report = "Total: 100 out of 100"
+        self.remark = REMARK
+        self.calls = []
+
+
+@pytest.fixture
+def models(monkeypatch):
+    fake = FakeModels()
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        fake.calls.append(json)
+        # The remark writer's rules start with this sentence, so it tells the two requests apart.
+        is_remark_request = "You write a short remark" in json["system"]
+        return FakeResponse(fake.remark if is_remark_request else fake.report)
+
+    monkeypatch.setattr(code_reviewer.requests, "post", fake_post)
+    return fake
+
+
+def four_steps(folder, cheap, strong):
+    """The grading steps plus the remark writer, which runs on the cheap profile."""
+    return grading_steps(folder, cheap, strong) + [Step(RemarkWriterAgent(), cheap)]
+
+
+def test_one_run_ends_with_a_remark_and_keeps_the_report(repo, models, cheap, strong):
+    pipeline = run_pipeline(four_steps(repo, cheap, strong), str(repo))
+    assert pipeline.status == STATUS_OK
+    assert pipeline.stopped_at is None
+    # Four steps, but exactly TWO model calls: the grader and the remark writer.
+    assert len(models.calls) == 2
+    assert pipeline.text == REMARK
+    # The full report is still there as the grader's own result.
+    report = pipeline.results[2].text
+    assert "Total: 100 out of 100" in report
+    assert "## Git facts behind the Git workflow score" in report
+
+
+def test_the_log_shows_a_strong_model_for_grading_and_a_cheap_one_for_the_remark(repo, models, cheap, strong):
+    pipeline = run_pipeline(four_steps(repo, cheap, strong), str(repo))
+    assert [(row["agent"], row["model"]) for row in pipeline.log] == [
+        ("files reader", "no model"),
+        ("git history reader", "no model"),
+        ("grader", "strong-dep"),
+        ("report writer", "cheap-dep"),
+    ]
+
+
+def test_the_remark_is_written_from_the_report_and_never_from_the_code(repo, models, cheap, strong):
+    run_pipeline(four_steps(repo, cheap, strong), str(repo))
+    remark_request = models.calls[1]["messages"][0]["content"]
+    assert "Total: 100 out of 100" in remark_request  # it works from the grader's report
+    assert CODE_MARKER not in remark_request  # the student's code never reaches the remark writer
+
+
+def test_a_remark_that_breaks_a_rule_stops_the_run_but_the_report_is_kept(repo, models, cheap, strong):
+    models.remark = "**Well done.** " + REMARK  # Markdown does not render in the Remark box
+    pipeline = run_pipeline(four_steps(repo, cheap, strong), str(repo))
+    assert pipeline.status == STATUS_NEEDS_CHECK
+    assert pipeline.stopped_at == 4
+    assert pipeline.results[2].status == STATUS_OK  # the report is fine
+    assert pipeline.results[3].text.startswith("**Well done.**")  # the instructor can fix the remark
