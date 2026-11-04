@@ -233,3 +233,68 @@ def test_without_the_flag_the_command_works_as_before(lab, run):
     assert (lab.reviews / "student1-grade.md").is_file()
     assert not (lab.reviews / "student1-remark.txt").exists()
     assert len(lab.calls) == 1   # the single command makes one model call
+
+
+# --- the --ci-points flag (MY-60) ---
+#
+# The program cannot check CI on GitHub, so the instructor enters the CI points after checking.
+# --ci-points N adds a CI row, adds N to the total, and puts the remark at the top of the saved
+# report under "Comments from your instructor". Without the flag the saved report is unchanged.
+# The fake grader answers "Total: 100 out of 100", so with 10 CI points the total becomes 110 out of 110.
+
+def test_ci_points_add_a_ci_row_a_new_total_and_the_remark_header(lab, run):
+    assert run(*pipeline_args(lab, "--ci-points", "10")) == 0
+    report = (lab.reviews / "student1-grade.md").read_text(encoding="utf-8")
+    assert "## CI: 10 out of 10" in report
+    assert "Total: 110 out of 110" in report
+    assert "## Comments from your instructor" in report
+    assert REMARK in report
+
+
+def test_the_model_line_stays_first_when_ci_points_are_given(lab, run):
+    run(*pipeline_args(lab, "--ci-points", "7"))
+    report = (lab.reviews / "student1-grade.md").read_text(encoding="utf-8")
+    assert report.splitlines()[0].startswith("Model: profile=default")
+    assert "## CI: 7 out of 10" in report
+
+
+def test_the_remark_file_and_standard_output_are_the_same_with_ci_points(lab, run, capsys):
+    run(*pipeline_args(lab, "--ci-points", "10"))
+    assert (lab.reviews / "student1-remark.txt").read_text(encoding="utf-8") == REMARK
+    assert capsys.readouterr().out.strip() == REMARK
+
+
+def test_without_ci_points_the_saved_report_has_no_ci_row_and_no_comments_header(lab, run):
+    run(*pipeline_args(lab))
+    report = (lab.reviews / "student1-grade.md").read_text(encoding="utf-8")
+    assert "## CI:" not in report
+    assert "Comments from your instructor" not in report
+    assert "Total: 100 out of 100" in report
+
+
+def test_ci_points_can_be_zero(lab, run):
+    assert run(*pipeline_args(lab, "--ci-points", "0")) == 0
+    report = (lab.reviews / "student1-grade.md").read_text(encoding="utf-8")
+    assert "## CI: 0 out of 10" in report
+    assert "Total: 100 out of 110" in report
+
+
+def test_a_run_that_stops_does_not_get_a_ci_row(lab, run):
+    lab.report_stop_reason = "max_tokens"      # the grader is cut off, so there is no remark to put on top
+    assert run(*pipeline_args(lab, "--ci-points", "10")) == 1
+    report = (lab.reviews / "student1-grade.md").read_text(encoding="utf-8")
+    assert "## CI:" not in report
+    assert "cut off" in report
+
+
+@pytest.mark.parametrize("bad_points", ["11", "-1", "10.5"])
+def test_ci_points_outside_zero_to_ten_are_refused_before_any_model_call(lab, run, capsys, bad_points):
+    assert run(*pipeline_args(lab, f"--ci-points={bad_points}")) == 1
+    assert "--ci-points must be between 0 and 10" in capsys.readouterr().err
+    assert lab.calls == []
+
+
+def test_ci_points_only_work_with_pipeline(lab, run, capsys):
+    assert run(str(lab.student), "--rubric", str(RUBRIC_PATH), "--ci-points", "10") == 1
+    assert "--ci-points only works with --pipeline" in capsys.readouterr().err
+    assert lab.calls == []
