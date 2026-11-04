@@ -657,6 +657,43 @@ def grade_student(folder: Path, shown: str, reviews: Path, cohort_name: str, rub
     return StudentResult(shown, "graded", grade=grade, file=filename)
 
 
+# How one student's remark turned out in cohort mode.
+REMARK_WRITTEN = "written"
+REMARK_NEEDS_CHECK = "needs instructor check"
+REMARK_NOT_WRITTEN = "not written"
+
+
+def write_student_remark(report: str, shown: str, reviews: Path, cohort_name: str, *, profile, key_index: int = 0):
+    """Write and save the remark for one graded student. Returns (status, reason); it never raises.
+
+    The remark is written from the finished report only, with the grade-json footer removed.
+    It is saved as <shown>-remark.txt beside the report. A remark that breaks a rule is still
+    saved, so the instructor can fix it by hand, and is reported as needing a check. A remark that
+    failed or was cut off is not saved at all.
+    """
+    # Imported here, not at the top, because the remark writer imports this module.
+    from agents.base import STATUS_OK
+    from agents.remark_writer import RemarkWriterAgent
+
+    # Check the path first, so no money is spent on a remark that cannot be saved.
+    output = safe_output_path(reviews, cohort_name, f"{shown}-remark.txt")
+    if output is None:
+        return REMARK_NOT_WRITTEN, "the remark path was not safe to write"
+
+    result = RemarkWriterAgent().run(strip_footer(report), profile=profile, key_index=key_index)
+    reason = clean("; ".join(result.errors), 200)
+    if not result.text:  # failed or cut off: there is nothing safe to save
+        return REMARK_NOT_WRITTEN, reason or "no remark was produced"
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(result.text, encoding="utf-8")  # only the text to paste, no labels or notes
+    except OSError:
+        return REMARK_NOT_WRITTEN, "the remark could not be saved"
+    if result.status == STATUS_OK:
+        return REMARK_WRITTEN, ""
+    return REMARK_NEEDS_CHECK, reason
+
+
 def run_cohort(cohort: str, rubric_text: str, *, profile, key_index: int) -> int:
     """Grade every student folder in cohort, one at a time, and write reviews/<cohort>/summary.md.
 
