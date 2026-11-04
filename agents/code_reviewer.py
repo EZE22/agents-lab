@@ -738,6 +738,82 @@ def ask_on_stderr(prompt=""):
     return input()
 
 
+def pipeline_problem(args) -> str:
+    """Return a message if --pipeline or --remark-profile is used wrongly, else ''."""
+    if args.remark_profile and not args.pipeline:
+        return f"{ERROR_PREFIX} --remark-profile only works with --pipeline."
+    if not args.pipeline:
+        return ""
+    if args.cohort:
+        return f"{ERROR_PREFIX} --pipeline cannot be combined with --cohort."
+    if not args.rubric:
+        return f"{ERROR_PREFIX} --pipeline needs --rubric."
+    if not args.folder:
+        return f"{ERROR_PREFIX} --pipeline needs a folder."
+    return ""
+
+
+def run_pipeline_command(args, rubric_text: str, profile, key_index: int) -> int:
+    """Grade args.folder with the four agent pipeline and save the report and the remark.
+
+    Standard output carries only the remark, so it can be copied cleanly. The step log, the saved
+    paths and any messages go to standard error. Returns 0 when every step is ok, else 1.
+    """
+    # Imported here, not at the top, because the pipeline modules import this module.
+    from agents.grading_pipeline import run_grading_pipeline
+
+    # The remark writer uses the grader's profile and key unless --remark-profile names another one.
+    remark_profile, remark_key_index = profile, key_index
+    if args.remark_profile:
+        remark_profile, remark_key_index, error = select_profile(load_profiles(), args.remark_profile, False)
+        if error:
+            print(error, file=sys.stderr)
+            return 1
+
+    result = run_grading_pipeline(
+        args.folder, rubric_text,
+        grader_profile=profile, remark_profile=remark_profile,
+        grader_key_index=key_index, remark_key_index=remark_key_index,
+    )
+
+    # The step log: which agent ran, which model handled it, and how it ended.
+    for row in result.log:
+        print(f"Step {row['step']}: {row['agent']} | model: {row['model']} | {row['status']}", file=sys.stderr)
+
+    # Where to save. With -o the report goes there and the remark beside it.
+    if args.output:
+        report_path = Path(args.output)
+        remark_path = report_path.with_name(f"{report_path.stem}-remark.txt")
+    else:
+        name = Path(args.folder).expanduser().resolve().name
+        report_path = PROJECT_ROOT / "reviews" / f"{name}-grade.md"
+        remark_path = PROJECT_ROOT / "reviews" / f"{name}-remark.txt"
+
+    # Save whatever the steps produced, even from a run that stopped: the report is the grader's
+    # result (step 3) and the remark is the report writer's (step 4). A step that produced no text saves nothing.
+    report = result.results[2].text if len(result.results) >= 3 else ""
+    remark = result.results[3].text if len(result.results) >= 4 else ""
+    try:
+        if report:
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            report_path.write_text(f"{model_header(profile)}\n\n{report}", encoding="utf-8")
+            print(f"Saved report to {report_path}", file=sys.stderr)
+        if remark:
+            remark_path.parent.mkdir(parents=True, exist_ok=True)
+            remark_path.write_text(remark, encoding="utf-8")  # only the text to paste, no labels or notes
+            print(f"Saved remark to {remark_path}", file=sys.stderr)
+    except OSError as exc:
+        print(f"{ERROR_PREFIX} could not save the files: {exc}", file=sys.stderr)
+        return 1
+
+    if remark:
+        print(remark)
+    if result.status != "ok":
+        print(result.message, file=sys.stderr)
+        return 1
+    return 0
+
+
 def parse_args() -> argparse.Namespace:
     """Read command-line arguments."""
     parser = argparse.ArgumentParser(description="Review a codebase with Claude on Azure Foundry.")
@@ -747,12 +823,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--profile", help="profile name to use (skips the menu)")
     parser.add_argument("--cohort", help="grade every student folder inside this folder (needs --rubric; "
                         "saves reviews/<cohort>/<student>-grade.md and summary.md)")
+    parser.add_argument("--pipeline", action="store_true", help="grade one folder with the four agent pipeline "
+                        "(needs --rubric; saves the report and a student remark)")
+    parser.add_argument("--remark-profile", help="profile name for the remark writer (default: the grader's profile; "
+                        "only with --pipeline)")
     return parser.parse_args()
 
 
 def main() -> int:
     """Run the CLI. Returns the process exit code."""
     args = parse_args()
+    problem = pipeline_problem(args)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 1
     if args.cohort:
         problem = cohort_problem(args)
         if problem:
@@ -773,6 +857,8 @@ def main() -> int:
     if error:
         print(error, file=sys.stderr)
         return 1
+    if args.pipeline:
+        return run_pipeline_command(args, rubric_text, profile, key_index)
     if args.cohort:
         return run_cohort(args.cohort, rubric_text, profile=profile, key_index=key_index)
     folder = args.folder
