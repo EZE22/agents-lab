@@ -13,7 +13,7 @@ from utils.cohort import (
     SUMMARY_NAME, StudentResult, build_summary, clean_name, has_git_folder, list_students,
     needs_attention, parse_rubric_maxima, read_grade, safe_output_path, strip_footer, unique_names,
 )
-from utils.git_facts import clean, collect_git_facts, git_report_notes, render_fact_sheet
+from utils.git_facts import clean, collect_git_facts, git_report_notes, parse_fact_sheet, render_fact_sheet
 from utils.profile_picker import choose_profile
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -493,51 +493,48 @@ def using_line(profile, key_index):
     return line
 
 
-def analyze_codebase(folder_path: str, rubric_text: str = "", *, profile, key_index: int = 0, cohort_footer: bool = False):
-    """Review the codebase in folder_path (or grade it if rubric_text is given).
+def rubric_scores_git(rubric_text: str) -> bool:
+    """Return True if the rubric's Scoring guide has a Git row that the program scores."""
+    guide = re.search(r"^#+\s*scoring guide\b", rubric_text, re.IGNORECASE | re.MULTILINE)
+    return bool(guide) and guide_scores_git(rubric_text[guide.end():])
 
-    profile is the chosen Profile and key_index picks which of its keys to use.
-    cohort_footer asks a grading report to end with the grade-json line (cohort mode only).
-    Returns (report, profile). On error, report starts with 'Error:' and profile is None.
+
+def build_grading_system_prompt(rubric_text: str, git_facts, cohort_footer: bool = False) -> str:
+    """Return the system prompt for grading this rubric.
+
+    git_facts must be a GitFacts whenever rubric_scores_git(rubric_text) is True, and may be None otherwise.
     """
-    root = Path(folder_path).expanduser()
-    if not root.exists():
-        return f"{ERROR_PREFIX} path does not exist: {folder_path}", None
-    if not root.is_dir():
-        return f"{ERROR_PREFIX} path is not a directory: {folder_path}", None
-    root = root.resolve()
+    system_prompt = GRADING_SYSTEM_PROMPT
+    if ".venv" in rubric_text.lower():
+        system_prompt += VENV_RULE_PROMPT
+    system_prompt += required_sections_prompt(rubric_text)
+    total_points = rubric_total_points(rubric_text)
+    guide = re.search(r"^#+\s*scoring guide\b", rubric_text, re.IGNORECASE | re.MULTILINE)
+    if guide:
+        system_prompt += SCORING_GUIDE_PROMPT
+        guide_text = rubric_text[guide.end():]
+        if guide_scores_git(guide_text):
+            system_prompt += (
+                git_scored_prompt(total_points, git_scoring_mode(guide_text))
+                if git_facts.assessed else GIT_NOT_ASSESSED_PROMPT
+            )
+        if guide_is_all_or_nothing(guide_text):
+            system_prompt += ALL_OR_NOTHING_PROMPT
+    if cohort_footer:
+        system_prompt += COHORT_FOOTER_PROMPT
+    return system_prompt
 
+
+def send_for_report(content: str, system_prompt: str, max_tokens: int, temperature, *, profile, key_index: int = 0,
+                    git_facts=None, total_points=RUBRIC_TOTAL_POINTS):
+    """Send one request to the model and return (report, profile), or (an Error: report, None).
+
+    This is the model call that both the folder based and the text based paths share.
+    git_facts is the Git facts of a grading run, or None. When given, the Git notes are added to the report.
+    """
     key = profile.keys[key_index][1]
     print(using_line(profile, key_index), file=sys.stderr)
 
-    content = build_user_message(root)
-    system_prompt, max_tokens = SYSTEM_PROMPT, MAX_TOKENS
-    temperature = None
-    git_facts = None
-    if rubric_text:
-        system_prompt, max_tokens = GRADING_SYSTEM_PROMPT, GRADING_MAX_TOKENS
-        if ".venv" in rubric_text.lower():
-            system_prompt += VENV_RULE_PROMPT
-        system_prompt += required_sections_prompt(rubric_text)
-        temperature = GRADING_TEMPERATURE
-        extras = build_grading_extras(root)
-        total_points = rubric_total_points(rubric_text)
-        guide = re.search(r"^#+\s*scoring guide\b", rubric_text, re.IGNORECASE | re.MULTILINE)
-        if guide:
-            system_prompt += SCORING_GUIDE_PROMPT
-            guide_text = rubric_text[guide.end():]
-            if guide_scores_git(guide_text):
-                git_facts = collect_git_facts(root)
-                system_prompt += (
-                    git_scored_prompt(total_points, git_scoring_mode(guide_text))
-                    if git_facts.assessed else GIT_NOT_ASSESSED_PROMPT
-                )
-                extras += f"\n\n{render_fact_sheet(git_facts)}"
-            if guide_is_all_or_nothing(guide_text):
-                system_prompt += ALL_OR_NOTHING_PROMPT
-        if cohort_footer:
-            system_prompt += COHORT_FOOTER_PROMPT
-        content = f"Grading rubric:\n{rubric_text}\n\n{extras}\n\n{content}"
     messages = [{"role": "user", "content": content}]
     request_args = (profile.api, profile.endpoint, profile.deployment, key, messages, max_tokens, system_prompt)
     url, headers, body = build_request(*request_args, temperature)
@@ -573,6 +570,62 @@ def analyze_codebase(folder_path: str, rubric_text: str = "", *, profile, key_in
         print("Warning: the review hit the token limit and is incomplete.", file=sys.stderr)
         review += f"\n\n> **Warning:** this review was cut off at the {max_tokens}-token output limit and is incomplete."
     return review, profile
+
+
+
+def grade_text(text: str, rubric_text: str, extras: str, *, profile, key_index: int = 0, cohort_footer: bool = False):
+    """Grade text that is already gathered, instead of reading a folder. Returns (report, profile).
+
+    text is the pipeline text: the files reader's output followed by the Git fact sheet.
+    extras is the .gitignore and venv text from build_grading_extras.
+    A rubric that scores Git needs a good Git fact sheet in text. If it is missing or damaged,
+    the report starts with 'Error:' and no model call is made.
+    """
+    git_facts = None
+    if rubric_scores_git(rubric_text):
+        try:
+            git_facts = parse_fact_sheet(text)
+        except ValueError as exc:  # the message is fixed text from parse_fact_sheet, never student text
+            return f"{ERROR_PREFIX} {exc}", None
+        if git_facts is None:
+            return f"{ERROR_PREFIX} the rubric scores Git workflow, but the text has no Git fact sheet. Run the Git history reader first.", None
+    system_prompt = build_grading_system_prompt(rubric_text, git_facts, cohort_footer)
+    content = f"Grading rubric:\n{rubric_text}\n\n{extras}\n\n{text}"
+    return send_for_report(
+        content, system_prompt, GRADING_MAX_TOKENS, GRADING_TEMPERATURE,
+        profile=profile, key_index=key_index, git_facts=git_facts, total_points=rubric_total_points(rubric_text),
+    )
+
+
+def analyze_codebase(folder_path: str, rubric_text: str = "", *, profile, key_index: int = 0, cohort_footer: bool = False):
+    """Review the codebase in folder_path (or grade it if rubric_text is given).
+
+    profile is the chosen Profile and key_index picks which of its keys to use.
+    cohort_footer asks a grading report to end with the grade-json line (cohort mode only).
+    Returns (report, profile). On error, report starts with 'Error:' and profile is None.
+    """
+    root = Path(folder_path).expanduser()
+    if not root.exists():
+        return f"{ERROR_PREFIX} path does not exist: {folder_path}", None
+    if not root.is_dir():
+        return f"{ERROR_PREFIX} path is not a directory: {folder_path}", None
+    root = root.resolve()
+
+    content = build_user_message(root)
+    if not rubric_text:
+        return send_for_report(content, SYSTEM_PROMPT, MAX_TOKENS, None, profile=profile, key_index=key_index)
+
+    # Grading: collect the Git facts only when the rubric scores Git.
+    git_facts = collect_git_facts(root) if rubric_scores_git(rubric_text) else None
+    extras = build_grading_extras(root)
+    if git_facts is not None:
+        extras += f"\n\n{render_fact_sheet(git_facts)}"
+    system_prompt = build_grading_system_prompt(rubric_text, git_facts, cohort_footer)
+    content = f"Grading rubric:\n{rubric_text}\n\n{extras}\n\n{content}"
+    return send_for_report(
+        content, system_prompt, GRADING_MAX_TOKENS, GRADING_TEMPERATURE,
+        profile=profile, key_index=key_index, git_facts=git_facts, total_points=rubric_total_points(rubric_text),
+    )
 
 
 def model_header(profile) -> str:
