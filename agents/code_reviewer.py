@@ -13,6 +13,7 @@ from utils.cohort import (
     SUMMARY_NAME, StudentResult, build_summary, clean_name, has_git_folder, list_students,
     needs_attention, parse_rubric_maxima, read_grade, safe_output_path, strip_footer, unique_names,
 )
+from utils.final_report import CI_MAX_POINTS, add_ci_and_comments
 from utils.git_facts import clean, collect_git_facts, git_report_notes, parse_fact_sheet, render_fact_sheet
 from utils.profile_picker import choose_profile
 
@@ -739,9 +740,11 @@ def ask_on_stderr(prompt=""):
 
 
 def pipeline_problem(args) -> str:
-    """Return a message if --pipeline or --remark-profile is used wrongly, else ''."""
+    """Return a message if --pipeline, --remark-profile or --ci-points is used wrongly, else ''."""
     if args.remark_profile and not args.pipeline:
         return f"{ERROR_PREFIX} --remark-profile only works with --pipeline."
+    if args.ci_points is not None and not args.pipeline:
+        return f"{ERROR_PREFIX} --ci-points only works with --pipeline."
     if not args.pipeline:
         return ""
     if args.cohort:
@@ -750,6 +753,9 @@ def pipeline_problem(args) -> str:
         return f"{ERROR_PREFIX} --pipeline needs --rubric."
     if not args.folder:
         return f"{ERROR_PREFIX} --pipeline needs a folder."
+    # The instructor enters the CI points after checking GitHub. An impossible score is refused here.
+    if args.ci_points is not None and not 0 <= args.ci_points <= CI_MAX_POINTS:
+        return f"{ERROR_PREFIX} --ci-points must be between 0 and {CI_MAX_POINTS}."
     return ""
 
 
@@ -793,10 +799,19 @@ def run_pipeline_command(args, rubric_text: str, profile, key_index: int) -> int
     # result (step 3) and the remark is the report writer's (step 4). A step that produced no text saves nothing.
     report = result.results[2].text if len(result.results) >= 3 else ""
     remark = result.results[3].text if len(result.results) >= 4 else ""
+    full_report = f"{model_header(profile)}\n\n{report}"
+    ci_problem = ""
+    # --ci-points adds the CI row, the new total and the remark header. Only a fully ok run gets them,
+    # because a stopped run has no finished remark and its report is not final.
+    if args.ci_points is not None and report and remark and result.status == "ok":
+        try:
+            full_report = add_ci_and_comments(full_report, remark, args.ci_points)
+        except ValueError as exc:
+            ci_problem = f"{ERROR_PREFIX} could not add the CI points: {exc}"
     try:
         if report:
             report_path.parent.mkdir(parents=True, exist_ok=True)
-            report_path.write_text(f"{model_header(profile)}\n\n{report}", encoding="utf-8")
+            report_path.write_text(full_report, encoding="utf-8")
             print(f"Saved report to {report_path}", file=sys.stderr)
         if remark:
             remark_path.parent.mkdir(parents=True, exist_ok=True)
@@ -808,6 +823,9 @@ def run_pipeline_command(args, rubric_text: str, profile, key_index: int) -> int
 
     if remark:
         print(remark)
+    if ci_problem:
+        print(ci_problem, file=sys.stderr)
+        return 1
     if result.status != "ok":
         print(result.message, file=sys.stderr)
         return 1
@@ -827,6 +845,8 @@ def parse_args() -> argparse.Namespace:
                         "(needs --rubric; saves the report and a student remark)")
     parser.add_argument("--remark-profile", help="profile name for the remark writer (default: the grader's profile; "
                         "only with --pipeline)")
+    parser.add_argument("--ci-points", type=float, help="CI points (0 to 10) checked by the instructor on GitHub; "
+                        "adds the CI row, the new total and the remark header to the report (only with --pipeline)")
     return parser.parse_args()
 
 
