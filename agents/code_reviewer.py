@@ -24,6 +24,9 @@ TREE_DEPTH = 3
 MAX_TOKENS = 8000
 GRADING_MAX_TOKENS = 20000  # grading writes a result per rubric part plus a missing-items list; 12000 cut off long reports
 GRADING_TEMPERATURE = 0  # repeatable scores; review mode sends no temperature
+# Deployments that rejected the temperature setting earlier in this run, as (api, endpoint, deployment).
+# Kept in memory only: a deployment can change between runs, so every run learns this again.
+TEMPERATURE_REJECTED = set()
 MAX_RUBRIC_BYTES = 50_000
 MAX_GITIGNORE_BYTES = 5_000
 RUBRIC_TOTAL_POINTS = 100  # only the default for total_line_warning; the real total is read from the rubric
@@ -536,6 +539,11 @@ def send_for_report(content: str, system_prompt: str, max_tokens: int, temperatu
     key = profile.keys[key_index][1]
     print(using_line(profile, key_index), file=sys.stderr)
 
+    # A deployment that already rejected temperature gets none, so the call is sent once instead of twice.
+    deployment_id = (profile.api, profile.endpoint, profile.deployment)
+    if deployment_id in TEMPERATURE_REJECTED:
+        temperature = None
+
     messages = [{"role": "user", "content": content}]
     request_args = (profile.api, profile.endpoint, profile.deployment, key, messages, max_tokens, system_prompt)
     url, headers, body = build_request(*request_args, temperature)
@@ -543,7 +551,9 @@ def send_for_report(content: str, system_prompt: str, max_tokens: int, temperatu
     try:
         response = requests.post(url, headers=headers, json=body, timeout=TIMEOUT_SECONDS)
         if response.status_code == 400 and temperature is not None and "temperature" in response.text.lower():
-            print("Warning: the deployment rejected the temperature setting; retrying without it.", file=sys.stderr)
+            print("Warning: the deployment rejected the temperature setting; retrying without it "
+                  "and skipping it for the rest of this run.", file=sys.stderr)
+            TEMPERATURE_REJECTED.add(deployment_id)  # remember it, so later calls are not sent twice
             url, headers, body = build_request(*request_args, None)
             response = requests.post(url, headers=headers, json=body, timeout=TIMEOUT_SECONDS)
         response.raise_for_status()
