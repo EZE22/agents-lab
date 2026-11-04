@@ -10,7 +10,7 @@ from foundry_client.api import build_request, parse_response
 from foundry_client.config import DEFAULT_PROFILE, load_profiles
 from foundry_client.masking import mask_key
 from utils.cohort import (
-    SUMMARY_NAME, StudentResult, build_summary, clean_name, has_git_folder, list_students,
+    SUMMARY_NAME, StudentResult, attention_reason, build_summary, clean_name, has_git_folder, list_students,
     needs_attention, parse_rubric_maxima, read_grade, safe_output_path, strip_footer, unique_names,
 )
 from utils.final_report import CI_MAX_POINTS, add_ci_and_comments
@@ -634,8 +634,12 @@ def model_header(profile) -> str:
     return f"Model: profile={profile.name}, api={profile.api}, deployment={profile.deployment}"
 
 
-def grade_student(folder: Path, shown: str, reviews: Path, cohort_name: str, rubric_text: str, maxima, *, profile, key_index):
-    """Grade one student folder and save its report. Returns a StudentResult; a bad student never raises."""
+def grade_student(folder: Path, shown: str, reviews: Path, cohort_name: str, rubric_text: str, maxima, *, profile, key_index,
+                  remarks: bool = False, remark_profile=None, remark_key_index: int = 0):
+    """Grade one student folder and save its report. Returns a StudentResult; a bad student never raises.
+
+    With remarks=True a remark is also written for a graded student. A remark problem never changes the grade.
+    """
     if not has_git_folder(folder):
         return StudentResult(shown, "skipped", "no .git folder")
     try:
@@ -654,11 +658,58 @@ def grade_student(folder: Path, shown: str, reviews: Path, cohort_name: str, rub
         output.write_text(f"{model_header(used)}\n\n{strip_footer(report)}", encoding="utf-8")
     except OSError:
         return StudentResult(shown, "skipped", "the report could not be saved")
-    return StudentResult(shown, "graded", grade=grade, file=filename)
+    result = StudentResult(shown, "graded", grade=grade, file=filename)
+    if remarks:
+        # The remark is written from the finished report, with the footer removed inside write_student_remark.
+        result.remark, result.remark_reason = write_student_remark(
+            report, shown, reviews, cohort_name, profile=remark_profile or profile, key_index=remark_key_index,
+        )
+    return result
 
 
-def run_cohort(cohort: str, rubric_text: str, *, profile, key_index: int) -> int:
+# How one student's remark turned out in cohort mode.
+REMARK_WRITTEN = "written"
+REMARK_NEEDS_CHECK = "needs instructor check"
+REMARK_NOT_WRITTEN = "not written"
+
+
+def write_student_remark(report: str, shown: str, reviews: Path, cohort_name: str, *, profile, key_index: int = 0):
+    """Write and save the remark for one graded student. Returns (status, reason); it never raises.
+
+    The remark is written from the finished report only, with the grade-json footer removed.
+    It is saved as <shown>-remark.txt beside the report. A remark that breaks a rule is still
+    saved, so the instructor can fix it by hand, and is reported as needing a check. A remark that
+    failed or was cut off is not saved at all.
+    """
+    # Imported here, not at the top, because the remark writer imports this module.
+    from agents.base import STATUS_OK
+    from agents.remark_writer import RemarkWriterAgent
+
+    # Check the path first, so no money is spent on a remark that cannot be saved.
+    output = safe_output_path(reviews, cohort_name, f"{shown}-remark.txt")
+    if output is None:
+        return REMARK_NOT_WRITTEN, "the remark path was not safe to write"
+
+    result = RemarkWriterAgent().run(strip_footer(report), profile=profile, key_index=key_index)
+    reason = clean("; ".join(result.errors), 200)
+    if not result.text:  # failed or cut off: there is nothing safe to save
+        return REMARK_NOT_WRITTEN, reason or "no remark was produced"
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(result.text, encoding="utf-8")  # only the text to paste, no labels or notes
+    except OSError:
+        return REMARK_NOT_WRITTEN, "the remark could not be saved"
+    if result.status == STATUS_OK:
+        return REMARK_WRITTEN, ""
+    return REMARK_NEEDS_CHECK, reason
+
+
+def run_cohort(cohort: str, rubric_text: str, *, profile, key_index: int,
+               remarks: bool = False, remark_profile=None, remark_key_index: int = 0) -> int:
     """Grade every student folder in cohort, one at a time, and write reviews/<cohort>/summary.md.
+
+    With remarks=True each graded student also gets a <student>-remark.txt, written with remark_profile
+    (the grader's profile if None).
 
     Everything is printed to stderr; stdout stays empty. Returns 1 if any student failed.
     """
@@ -690,6 +741,7 @@ def run_cohort(cohort: str, rubric_text: str, *, profile, key_index: int) -> int
             results.append(grade_student(
                 root / student, names[student], reviews, cohort_name, rubric_text, maxima,
                 profile=profile, key_index=key_index,
+                remarks=remarks, remark_profile=remark_profile, remark_key_index=remark_key_index,
             ))
         except KeyboardInterrupt:
             print("Interrupted: writing the summary for what was done.", file=sys.stderr)
@@ -700,8 +752,7 @@ def run_cohort(cohort: str, rubric_text: str, *, profile, key_index: int) -> int
     if attention:
         print("Students needing attention:", file=sys.stderr)
         for result in attention:
-            why = result.reason if result.status != "graded" else f"total not read ({result.grade.problem})"
-            print(f"  {result.name}: {clean(why, 200)}", file=sys.stderr)
+            print(f"  {result.name}: {clean(attention_reason(result), 200)}", file=sys.stderr)
 
     summary = safe_output_path(reviews, cohort_name, SUMMARY_NAME)
     if summary is None:
@@ -741,8 +792,10 @@ def ask_on_stderr(prompt=""):
 
 def pipeline_problem(args) -> str:
     """Return a message if --pipeline, --remark-profile or --ci-points is used wrongly, else ''."""
-    if args.remark_profile and not args.pipeline:
-        return f"{ERROR_PREFIX} --remark-profile only works with --pipeline."
+    if args.remark_profile and not (args.pipeline or args.remarks):
+        return f"{ERROR_PREFIX} --remark-profile only works with --pipeline or --remarks."
+    if args.remarks and not args.cohort:
+        return f"{ERROR_PREFIX} --remarks only works with --cohort."
     if args.ci_points is not None and not args.pipeline:
         return f"{ERROR_PREFIX} --ci-points only works with --pipeline."
     if not args.pipeline:
@@ -845,6 +898,8 @@ def parse_args() -> argparse.Namespace:
                         "(needs --rubric; saves the report and a student remark)")
     parser.add_argument("--remark-profile", help="profile name for the remark writer (default: the grader's profile; "
                         "only with --pipeline)")
+    parser.add_argument("--remarks", action="store_true", help="with --cohort, also write a short student remark for "
+                        "each graded student (saved as <student>-remark.txt)")
     parser.add_argument("--ci-points", type=float, help="CI points (0 to 10) checked by the instructor on GitHub; "
                         "adds the CI row, the new total and the remark header to the report (only with --pipeline)")
     return parser.parse_args()
@@ -880,7 +935,17 @@ def main() -> int:
     if args.pipeline:
         return run_pipeline_command(args, rubric_text, profile, key_index)
     if args.cohort:
-        return run_cohort(args.cohort, rubric_text, profile=profile, key_index=key_index)
+        # The remark writer uses the grader's profile and key unless --remark-profile names another one.
+        remark_profile, remark_key_index = None, 0
+        if args.remarks and args.remark_profile:
+            remark_profile, remark_key_index, error = select_profile(load_profiles(), args.remark_profile, False)
+            if error:
+                print(error, file=sys.stderr)
+                return 1
+        return run_cohort(
+            args.cohort, rubric_text, profile=profile, key_index=key_index,
+            remarks=args.remarks, remark_profile=remark_profile, remark_key_index=remark_key_index,
+        )
     folder = args.folder
     if not folder:
         answer = input(f"Folder to review [{PROJECT_ROOT}]: ").strip()

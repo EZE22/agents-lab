@@ -52,6 +52,8 @@ class StudentResult:
     reason: str = ""
     grade: Grade = None
     file: str = ""
+    remark: str = ""  # "" (not asked for), "written", "needs instructor check" or "not written"
+    remark_reason: str = ""  # why the remark needs a check or was not written
 
 
 def fmt(number) -> str:
@@ -229,18 +231,45 @@ def cell(text) -> str:
     return clean(str(text), CELL_LIMIT).replace("|", "/")
 
 
+# Remark outcomes that an instructor has to deal with by hand.
+REMARK_PROBLEMS = ("not written", "needs instructor check")
+
+
 def needs_attention(result: StudentResult) -> bool:
-    """True if the student was skipped, not run, or graded but with an unreadable total."""
-    return result.status != "graded" or result.grade.total is None
+    """True if the student was skipped, not run, graded with an unreadable total, or has a remark problem."""
+    return result.status != "graded" or result.grade.total is None or result.remark in REMARK_PROBLEMS
+
+
+def attention_reason(result: StudentResult) -> str:
+    """Return why a student needs attention, for the list printed at the end of a cohort run."""
+    if result.status != "graded":
+        return result.reason
+    reasons = []
+    if result.grade.total is None:
+        reasons.append(f"total not read ({result.grade.problem})")
+    if result.remark in REMARK_PROBLEMS:
+        reasons.append(f"remark {result.remark}" + (f": {result.remark_reason}" if result.remark_reason else ""))
+    return "; ".join(reasons)
+
+
+def remark_cell(result: StudentResult) -> str:
+    """Return the Remark cell for one student: a dash if no remark was attempted, else its outcome."""
+    if not result.remark:
+        return "-"
+    if result.remark == "written":
+        return "written"
+    return f"{result.remark}: {cell(result.remark_reason)}" if result.remark_reason else result.remark
 
 
 def build_summary(cohort_name: str, results: list) -> str:
     """Return summary.md: one table row per student, then the students that need attention."""
+    # The Remark column appears only when remarks were asked for, so a plain run keeps its three columns.
+    with_remarks = any(r.remark for r in results)
     lines = [
         f"# Cohort grade summary: {cohort_name}",
         "",
-        "| Student | Total | Rows where points were lost |",
-        "|---|---|---|",
+        "| Student | Total | Rows where points were lost |" + (" Remark |" if with_remarks else ""),
+        "|---|---|---|" + ("---|" if with_remarks else ""),
     ]
     for result in results:
         grade = result.grade
@@ -258,7 +287,10 @@ def build_summary(cohort_name: str, results: list) -> str:
                 else:
                     parts = [cell(x) for x in grade.lost] + [f"needs instructor check: {cell(n)}" for n in grade.unscored]
                     lost = "; ".join(parts) or "none"
-        lines.append(f"| {student} | {total} | {lost} |")
+        row = f"| {student} | {total} | {lost} |"
+        if with_remarks:
+            row += f" {remark_cell(result)} |"
+        lines.append(row)
     skipped = [r for r in results if r.status != "graded"]
     lines += ["", "## Skipped students", ""]
     lines += [f"- {r.name}: {cell(r.reason)}" for r in skipped] or ["None."]
