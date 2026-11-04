@@ -33,14 +33,30 @@ These details come from the assignment the students were given. They explain the
 
 ## Scoring guide
 
-A row earns all its points only if every item it lists is met. Otherwise it earns 0.
+Each row's points are split across its parts. A part that is fully met earns all its points. A part that is only partly met or missing earns 0. A row's score is the sum of its parts.
 
 | Row | Part | Points |
 |---|---|---|
-| Rules (20) | Every item in the row | 20 |
-| AI (20) | Every item in the row | 20 |
-| Design (15) | Every item in the row | 15 |
-| Tests (15) | Every item in the row | 15 |
-| Git (10) | Every item in the row | 10 |
-| Plan (5) | Every item in the row | 5 |
-| README (5) | Every item in the row | 5 |
+| Rules (20) | Turns alternate | 5 |
+| Rules (20) | Win detected | 5 |
+| Rules (20) | Draw detected | 5 |
+| Rules (20) | Invalid moves rejected without using up the turn | 5 |
+| AI (20) | Easy picks a random empty cell | 10 |
+| AI (20) | Hard never loses on 3x3 | 10 |
+| Design (15) | Abstract base class with choose_move | 4 |
+| Design (15) | Polymorphism | 4 |
+| Design (15) | Encapsulated Board | 4 |
+| Design (15) | No print or input outside main.py | 3 |
+| Tests (15) | At least 12 tests | 5 |
+| Tests (15) | All passing | 5 |
+| Tests (15) | Randomness seeded | 5 |
+| Git (10) | Two feature branches merged by pull request | 4 |
+| Git (10) | At least 8 commits | 3 |
+| Git (10) | No feature work committed to main | 3 |
+| Plan (5) | Four sections | 2 |
+| Plan (5) | At least 6 testable requirements | 1 |
+| Plan (5) | At least 2 decisions | 1 |
+| Plan (5) | "What changed" section | 1 |
+| README (5) | How to run the game | 2 |
+| README (5) | How to run the tests | 2 |
+| README (5) | Explains what the game is | 1 |
