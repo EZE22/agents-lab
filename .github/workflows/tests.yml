@@ -1,0 +1,36 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out agents-lab
+        uses: actions/checkout@v4
+
+      - name: Check out foundry-client (private)
+        uses: actions/checkout@v4
+        with:
+          repository: EZE22/foundry-client
+          token: ${{ secrets.FOUNDRY_CLIENT_TOKEN }}
+          path: foundry-client
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install light packages only
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ./foundry-client pytest
+
+      - name: Run tests
+        run: python -m pytest -q
