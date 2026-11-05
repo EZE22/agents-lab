@@ -22,7 +22,7 @@ ERROR_PREFIX = "Error:"
 
 TREE_DEPTH = 3
 MAX_TOKENS = 8000
-GRADING_MAX_TOKENS = 20000  # grading writes a result per rubric part plus a missing-items list; 12000 cut off long reports
+GRADING_MAX_TOKENS = 30000  # grading writes a result per rubric part plus a missing-items list; 12000 cut off long reports
 GRADING_TEMPERATURE = 0  # repeatable scores; review mode sends no temperature
 # Deployments that rejected the temperature setting earlier in this run, as (api, endpoint, deployment).
 # Kept in memory only: a deployment can change between runs, so every run learns this again.
@@ -33,8 +33,8 @@ RUBRIC_TOTAL_POINTS = 100  # only the default for total_line_warning; the real t
 TIMEOUT_SECONDS = 300
 
 MAX_FILE_BYTES = 200_000
-MAX_CHARS_PER_FILE = 12_000
-MAX_CHARS_TOTAL = 60_000
+MAX_CHARS_PER_FILE = 25_000
+MAX_CHARS_TOTAL = 150_000
 
 SKIP_DIRS = {
     "__pycache__", ".git", ".venv", "venv", "node_modules", ".next", "build", "dist", "out",
