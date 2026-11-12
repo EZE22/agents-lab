@@ -33,22 +33,28 @@ RUBRIC_TOTAL_POINTS = 100  # only the default for total_line_warning; the real t
 TIMEOUT_SECONDS = 300
 
 MAX_FILE_BYTES = 200_000
-MAX_CHARS_PER_FILE = 25_000
-MAX_CHARS_TOTAL = 150_000
+MAX_CHARS_PER_FILE = 60_000
+MAX_CHARS_TOTAL = 200_000
 
 SKIP_DIRS = {
     "__pycache__", ".git", ".venv", "venv", "node_modules", ".next", "build", "dist", "out",
     "reviews",  # our own saved reports: don't feed them back into the next review
 }
-ALLOWED_HIDDEN_DIRS = {".github"}
+ALLOWED_HIDDEN_DIRS = {".github", ".claude"}
 
 # Only these file types are read.
 TEXT_EXTENSIONS = {
     ".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".kt", ".go", ".rs", ".rb", ".php",
     ".c", ".h", ".cpp", ".hpp", ".cs", ".swift", ".sh", ".sql",
     ".html", ".css", ".scss", ".md", ".txt", ".rst",
-    ".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".xml",
+    ".json", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".xml", ".csv",
 }
+
+# Files read by exact name, in lower case, because they have no useful file type.
+READABLE_NAMES = {"dockerfile", ".dockerignore"}
+
+# Never read, even inside an allowed folder: local settings can hold private values.
+NEVER_READ_NAMES = {"settings.local.json", "claude.local.md"}
 
 # Never read secrets or lockfiles.
 SECRET_EXTENSIONS = {".pem", ".key", ".p12", ".pfx", ".crt"}
@@ -257,6 +263,10 @@ def is_readable_file(path: Path) -> bool:
     name = path.name.lower()
     if name.startswith(".env") or name.startswith("credentials"):
         return False
+    if name in NEVER_READ_NAMES:
+        return False
+    if name in READABLE_NAMES:
+        return True
     if name in LOCKFILE_NAMES or name.endswith(".lock"):
         return False
     suffix = path.suffix.lower()
