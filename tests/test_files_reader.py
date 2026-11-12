@@ -101,6 +101,36 @@ def test_it_skips_secret_files_and_junk_folders(tmp_path):
     assert "NODE-JUNK" not in result.text
 
 
+# --- what it now reads (MY-76) ---
+
+def test_it_reads_claude_settings_csv_dockerfile_and_dockerignore(tmp_path):
+    make_project(tmp_path)
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text('{"deny": "CLAUDE-SETTINGS-MARK"}\n', encoding="utf-8")
+    (tmp_path / "seed_claims.csv").write_text("passenger,flight\nAna,CSV-MARK\n", encoding="utf-8")
+    (tmp_path / "Dockerfile").write_text("FROM python:3.12\n# DOCKERFILE-MARK\n", encoding="utf-8")
+    (tmp_path / ".dockerignore").write_text(".venv\n# DOCKERIGNORE-MARK\n", encoding="utf-8")
+    result = run_reader(tmp_path)
+    assert result.status == STATUS_OK
+    for mark in ("CLAUDE-SETTINGS-MARK", "CSV-MARK", "DOCKERFILE-MARK", "DOCKERIGNORE-MARK"):
+        assert mark in result.text
+
+
+def test_it_never_reads_local_claude_settings(tmp_path):
+    make_project(tmp_path)
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.local.json").write_text('{"key": "LOCAL-SECRET-VALUE"}\n', encoding="utf-8")
+    result = run_reader(tmp_path)
+    assert "LOCAL-SECRET-VALUE" not in result.text
+
+
+def test_a_long_readme_is_not_cut_off_early(tmp_path):
+    make_project(tmp_path)
+    (tmp_path / "README.md").write_text("filler line\n" * 3000 + "LAST-SECTION-MARK\n", encoding="utf-8")
+    result = run_reader(tmp_path)
+    assert "LAST-SECTION-MARK" in result.text
+
+
 # --- failures become failed results, never crashes ---
 
 def test_a_missing_folder_is_a_failed_result(tmp_path):
